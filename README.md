@@ -62,6 +62,10 @@ For a multiline credential, use the file importer to preserve its exact bytes, i
 
 Existing owners can retain private `file:` sources and their hosted `LANRITH_SERVICE_CREDENTIALS` bundle of base64-encoded values. Choose one credential source mode for the active services in a hosted build.
 
+## Authentik VLAN assignment
+
+If your switches use RADIUS MAC admission, set the default network for an unregistered device in `identity.radius.admission.network`. Map exact Authentik group names to your declared networks under `vlan_groups`, for example `vlan-untrusted: untrusted`. An active device with one matching group gets that network's VLAN. [Lanrith configuration reference](https://github.com/Lanrith/lanrith/blob/main/docs/configuration.md#assign-vlans-from-authentik)
+
 ## Signing profiles
 
 | Profile | Review and secret scope |
