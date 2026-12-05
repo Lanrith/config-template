@@ -32,6 +32,14 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install --yes python3-yaml
+      - name: Check template migration conflicts
+        run: |
+          if test -f owner/template.lock; then
+            jq -e 'has("pending") | not' owner/template.lock > /dev/null || {
+              echo 'Resolve the files in template.lock and run scripts/update-template.py --accept-resolutions.' >&2
+              exit 1
+            }
+          fi
       - id: compiler
         name: Admit the compiler selection before checkout
         env:

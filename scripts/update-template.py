@@ -16,7 +16,11 @@ PIN = re.compile(rb'(Lanrith/lanrith/\.github/workflows/consumer\.yml@)[0-9a-f]{
 
 
 class MergeConflict(ValueError):
-    """A managed file needs an owner decision."""
+    """Collect overlapping managed files before changing the owner checkout."""
+
+    def __init__(self, paths):
+        self.paths = sorted(str(path) for path in paths)
+        super().__init__('Resolve overlapping template edits in ' + ', '.join(self.paths))
 
 
 def run(*args, cwd=None):
@@ -65,8 +69,9 @@ def merge_file(old, local, new, work):
     return mode, merged.stdout
 
 
-def apply(owner, old, new, work):
+def apply(owner, old, new, work, resolved=()):
     changes = {}
+    conflicts = []
     for path in sorted(old.keys() | new.keys()):
         target = owner / path
         if target.resolve() != target or target.exists() and not target.is_file():
@@ -82,8 +87,13 @@ def apply(owner, old, new, work):
                     after = (after[0], PIN.sub(lambda _: pin[0], after[1]))
         try:
             changes[path] = merge_file(before, local, after, work)
-        except ValueError as error:
-            raise MergeConflict(f'{path}: {error}') from error
+        except ValueError:
+            if str(path) in resolved:
+                changes[path] = local
+            else:
+                conflicts.append(path)
+    if conflicts:
+        raise MergeConflict(conflicts)
     for path, item in changes.items():
         target = owner / path
         if item is None:
@@ -94,12 +104,13 @@ def apply(owner, old, new, work):
             target.chmod(item[0])
 
 
-def main(owner, adopt=None):
+def main(owner, adopt=None, *, record_conflicts=False, accept_resolutions=False):
     owner = owner.resolve()
     lock = owner / 'template.lock'
     if lock.is_symlink():
         raise ValueError('Expected an ordinary template lock.')
-    previous = json.loads(lock.read_bytes())['version'] if lock.exists() else adopt
+    selection = json.loads(lock.read_bytes()) if lock.exists() else {}
+    previous = selection.get('version', adopt)
     if not previous:
         raise ValueError(
             'For an existing repo, use --adopt-from with its original template commit.'
@@ -137,7 +148,18 @@ def main(owner, adopt=None):
             'https://github.com/' + REPO + '.git',
             upstream,
         )
-        apply(owner, tree(upstream, base), tree(upstream, 'refs/tags/' + tag), root)
+        pending = selection.get('pending', {})
+        if accept_resolutions and (pending.get('version') != tag or not pending.get('files')):
+            raise ValueError('Review the conflicts for the current template release first.')
+        resolved = pending['files'] if accept_resolutions else ()
+        try:
+            apply(owner, tree(upstream, base), tree(upstream, 'refs/tags/' + tag), root, resolved)
+        except MergeConflict as error:
+            if not record_conflicts:
+                raise
+            selection = {'version': previous, 'pending': {'version': tag, 'files': error.paths}}
+            lock.write_text(json.dumps(selection, indent=2) + '\n')
+            return
     lock.write_text(json.dumps({'version': tag}, indent=2) + '\n')
 
 
@@ -145,8 +167,23 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--owner', type=Path, default=Path.cwd())
     parser.add_argument('--adopt-from')
+    parser.add_argument(
+        '--record-conflicts',
+        action='store_true',
+        help='Record files requiring review on the template proposal.',
+    )
+    parser.add_argument(
+        '--accept-resolutions',
+        action='store_true',
+        help='Keep the reviewed contents of every pending file for this release.',
+    )
     args = parser.parse_args()
     try:
-        main(args.owner, args.adopt_from)
+        main(
+            args.owner,
+            args.adopt_from,
+            record_conflicts=args.record_conflicts,
+            accept_resolutions=args.accept_resolutions,
+        )
     except MergeConflict as error:
         parser.exit(3, str(error) + '\n')

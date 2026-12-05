@@ -74,7 +74,7 @@ PR checks compile the config using the reviewed platform. If the PR changes the 
 
 ## Updates and downloads
 
-The daily base check refreshes `automation/lanrith-platform`. If the next release needs a config migration, commit the fix on that PR. A second release updates that branch and preserves your commits. The separate daily template check refreshes `automation/lanrith-template`, using `template.lock` and a three-way merge of managed tools, tests and workflows. Overlapping edits require owner review. Both checks also support manual dispatch.
+The daily base check refreshes `automation/lanrith-platform`. If the next release needs a config migration, commit the fix on that PR. A second release updates that branch and preserves your commits. The separate daily template check refreshes `automation/lanrith-template`, using `template.lock` and a three-way merge of managed tools, tests and workflows. When template edits overlap yours, the PR lists the affected files in `template.lock`. Resolve them on the branch and run `python3 scripts/update-template.py --accept-resolutions` to keep the reviewed contents and advance the lock. Both checks also support manual dispatch.
 
 For an owner created before versioned template releases, run the new `scripts/update-template.py --owner /path/to/owner --adopt-from TEMPLATE_COMMIT` from a checkout of the versioned template. Use the original template commit, review the migration and commit the resulting lock. Template maintainers bump `template.lock` through a reviewed PR and dispatch **Release template tools** on main with immutable releases enabled.
 

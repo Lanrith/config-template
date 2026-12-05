@@ -106,6 +106,9 @@ class Proposals(unittest.TestCase):
             template.apply(owner, old, new, home)
         self.assertEqual((owner / paths[0]).read_bytes(), b'original\n')
         self.assertEqual((owner / paths[1]).read_bytes(), b'owner change\n')
+        template.apply(owner, old, new, home, resolved=[str(paths[1])])
+        self.assertEqual((owner / paths[0]).read_bytes(), b'new version\n')
+        self.assertEqual((owner / paths[1]).read_bytes(), b'owner change\n')
 
     def test_template_update_preserves_base_pin_config_and_owner_workflow_settings(self):
         home = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -124,3 +127,60 @@ class Proposals(unittest.TestCase):
             workflow.read_bytes(), custom.replace(b'timeout-minutes: 10', b'timeout-minutes: 20')
         )
         self.assertEqual((owner / 'config.yaml').read_bytes(), b'# owner settings\n')
+
+    def test_first_template_conflict_can_be_reviewed_and_completed_on_one_branch(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        owner, upstream = root / 'owner', root / 'source'
+        for directory in (owner, upstream):
+            (directory / 'scripts').mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', upstream], check=True)
+
+        def source(*args):
+            return subprocess.check_output(
+                [
+                    'git',
+                    '-C',
+                    upstream,
+                    '-c',
+                    'user.email=dev@example.test',
+                    '-c',
+                    'user.name=Template',
+                    *args,
+                ]
+            )
+
+        for tag, data in (('v1.0.0', 'first'), ('v1.1.0', 'second')):
+            (upstream / 'scripts/setup.py').write_text(data + '\n')
+            source('add', 'scripts/setup.py')
+            source('commit', '-qm', tag)
+            source('tag', tag)
+        (owner / 'scripts/setup.py').write_text('owner custom setting\n')
+        lock = owner / 'template.lock'
+        lock.write_text('{"version":"v1.0.0"}')
+        original = template.run
+
+        def run(*args, cwd=None):
+            if args[:2] == ('gh', 'api'):
+                return json.dumps(
+                    {'tag_name': 'v1.1.0', 'immutable': True, 'draft': False, 'prerelease': False}
+                ).encode()
+            if args[:2] == ('git', 'clone'):
+                args = (*args[:-2], upstream, args[-1])
+            return original(*args, cwd=cwd)
+
+        with patch.object(template, 'run', side_effect=run):
+            template.main(owner, record_conflicts=True)
+            self.assertEqual(
+                json.loads(lock.read_bytes()),
+                {
+                    'version': 'v1.0.0',
+                    'pending': {'version': 'v1.1.0', 'files': ['scripts/setup.py']},
+                },
+            )
+            self.assertEqual((owner / 'scripts/setup.py').read_text(), 'owner custom setting\n')
+            (owner / 'scripts/setup.py').write_text('owner reviewed second version\n')
+            template.main(owner, accept_resolutions=True)
+            self.assertEqual(json.loads(lock.read_bytes()), {'version': 'v1.1.0'})
+            self.assertEqual(
+                (owner / 'scripts/setup.py').read_text(), 'owner reviewed second version\n'
+            )

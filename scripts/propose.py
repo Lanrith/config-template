@@ -32,8 +32,8 @@ def git(repo, *args, check=True):
     )
 
 
-def report_conflict(repository, number, kind):
-    message = (
+def report_conflict(repository, number, kind, detail=None):
+    message = detail or (
         f'The {kind} update conflicts with this proposal. Merge the latest main, '
         'resolve the affected files on this branch and rerun the proposal. '
         'The updater preserved the current branch.'
@@ -99,13 +99,27 @@ def propose(kind, repository, main_sha):
                     report_conflict(repository, opened['number'], kind)
                 raise ValueError('Merge main into the proposal branch to resolve the conflict.')
         # The proposal tree is data. Execute only the updater from reviewed main.
-        result = subprocess.run(
-            [sys.executable, '-I', TOOLS / ('update-' + kind + '.py'), '--owner', repo]
-        )
+        command = [sys.executable, '-I', TOOLS / ('update-' + kind + '.py')]
+        if kind == 'template':
+            command.append('--record-conflicts')
+        result = subprocess.run([*command, '--owner', repo])
         if result.returncode:
             if opened and result.returncode == 3:
                 report_conflict(repository, opened['number'], kind)
             raise SystemExit(result.returncode)
+        body = 'Review the verified pins, configuration checks, and changes before merging.'
+        if kind == 'template':
+            pending = json.loads((repo / 'template.lock').read_bytes()).get('pending')
+            if pending:
+                body = (
+                    'Template '
+                    + pending['version']
+                    + ' overlaps your edits in '
+                    + ', '.join('`' + p + '`' for p in pending['files'])
+                    + '. Resolve those files on this branch, run `python3 scripts/update-template.py --accept-resolutions`, and commit the resulting lock.'
+                )
+                if opened:
+                    report_conflict(repository, opened['number'], kind, body)
         git(repo, 'add', '-A')
         if git(repo, 'diff', '--cached', '--quiet', check=False).returncode:
             git(repo, 'commit', '-qm', title)
@@ -137,7 +151,7 @@ def propose(kind, repository, main_sha):
                     '--title',
                     title,
                     '--body',
-                    'Review the verified pins, configuration checks, and changes before merging.',
+                    body,
                 ],
                 check=True,
             )
