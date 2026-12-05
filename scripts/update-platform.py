@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Propose an authenticated qualified platform and matching workflow pin."""
 
+import argparse
 import base64
 import datetime
 import hashlib
+import fcntl
+import os
 import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import yaml
 
@@ -31,8 +35,7 @@ def fresh_assessment(report, selection, now=None):
         raise ValueError('Platform security assessment is stale or future-dated.')
 
 
-def check_workflow_support(selection, *, qualification=False):
-    name = 'consumer-qualification.yml' if qualification else 'consumer.yml'
+def published_workflow(selection, name):
     response = json.loads(run('gh', 'api', 'repos/'+REPOSITORY+
         '/contents/.github/workflows/'+name+'?ref='+selection['signer_commit']))
     if response.get('encoding') != 'base64' or not 0 < response.get('size', 0) <= 65536:
@@ -40,7 +43,12 @@ def check_workflow_support(selection, *, qualification=False):
     source = base64.b64decode(''.join(response['content'].split()), validate=True)
     if len(source) != response['size']:
         raise ValueError('Qualified consumer workflow response is incomplete.')
-    workflow = yaml.safe_load(source)
+    return yaml.safe_load(source)
+
+
+def check_workflow_support(selection, *, qualification=False):
+    name = 'consumer-qualification.yml' if qualification else 'consumer.yml'
+    workflow = published_workflow(selection, name)
     events = workflow.get('on', workflow.get(True, {}))
     if qualification:
         image = workflow.get('jobs', {}).get('image', {})
@@ -55,24 +63,10 @@ def check_workflow_support(selection, *, qualification=False):
     declared = events['workflow_call'].get('secrets', {})
     if not all(name in declared for name in ADDITIONAL_SECRETS):
         raise ValueError('The selected platform predates protected installer and update releases.')
+    return workflow
 
 
-def bind_release_secrets(text):
-    """Add the owner secret bindings on the same proposal as the supported workflow pin."""
-    job = next(job for job in yaml.safe_load(text)['jobs'].values()
-               if job.get('uses', '').startswith(REPOSITORY+'/.github/workflows/consumer.yml@'))
-    supplied = job.get('secrets', {})
-    missing = [name for name in ADDITIONAL_SECRETS if name not in supplied]
-    if not missing:
-        return text
-    anchor = '      LANRITH_BOOT_KEY: ${{ secrets.LANRITH_BOOT_KEY }}\n'
-    if text.count(anchor) != 1:
-        raise ValueError('Cannot locate the owner workflow secret mapping.')
-    new = ''.join('      '+name+': ${{ secrets.'+name+' }}\n' for name in missing)
-    return text.replace(anchor, anchor+new)
-
-
-def main():
+def verified_selection(version=None):
     pages = json.loads(run('gh', 'api', '--paginate', '--slurp', 'repos/'+REPOSITORY+'/releases?per_page=100'))
     if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
         raise ValueError('Published release enumeration is malformed.')
@@ -80,6 +74,8 @@ def main():
     candidates = all_releases
     candidates = [r for r in candidates if not r['draft'] and not r['prerelease'] and
                   re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', r['tag_name'])]
+    if version is not None:
+        candidates = [r for r in candidates if r['tag_name'] == version]
     if not candidates:
         raise ValueError('No production-qualified Lanrith release is available. Keep the existing accepted image.')
     chosen = max(candidates, key=lambda r: tuple(map(int, r['tag_name'][1:].split('.'))))
@@ -134,29 +130,92 @@ def main():
             value['security_workflow_commit'] = head
             fresh = assessment
         fresh_assessment(fresh, value)
-        pins = [match for path in (ROOT/'.github/workflows').glob('*.yml')
-                for match in re.findall(
-                    r'Lanrith/lanrith/\.github/workflows/(consumer(?:-qualification)?\.yml)@([0-9a-f]{40})',
-                    path.read_text())]
-        if len(pins) != 1:
-            raise ValueError('Expected exactly one pinned owner or canary build workflow.')
-        check_workflow_support(value, qualification=pins[0][0] == 'consumer-qualification.yml')
-        workflows = {}
-        for path in (ROOT/'.github/workflows').glob('*.yml'):
-            text = path.read_text()
-            if REPOSITORY+'/.github/workflows/consumer.yml@' in text:
-                text = bind_release_secrets(text)
-            text = re.sub(r'(Lanrith/lanrith/\.github/workflows/consumer(?:-qualification)?\.yml@)[0-9a-f]{40}',
-                          r'\g<1>'+value['signer_commit'], text)
-            workflows[path] = text
-        (ROOT/'platform.lock').write_text(json.dumps(value, sort_keys=True, indent=2)+'\n')
-        for path, text in workflows.items():
-            path.write_text(text)
+        return value
+
+
+def require_owner_interface(selection, workflow=None):
+    workflow = workflow or check_workflow_support(selection)
+    sign = workflow['jobs']['sign']
+    events = workflow.get('on', workflow.get(True, {}))
+    outputs = events.get('workflow_call', {}).get('outputs', {})
+    if 'request-sha256' not in outputs or not any('OWNER_SERVICE_0' in step.get('env', {}) for step in sign['steps']):
+        raise ValueError('Waiting for a qualified Lanrith release supporting named service inputs and solo signing.')
+
+
+def install_jobs(owner, commit, work):
+    tools = work / 'tools'
+    run('git', 'init', '-q', str(tools))
+    run('git', '-C', str(tools), 'fetch', '--quiet', '--depth=1',
+        'https://github.com/' + REPOSITORY + '.git', commit)
+    run('git', '-C', str(tools), 'checkout', '--quiet', '--detach', commit)
+    subprocess.run([sys.executable, '-B', '-m', 'lanrith.build.owner_workflow',
+                    '--owner', str(owner), '--workflow-commit', commit], cwd=tools, check=True)
+
+
+def main(owner=ROOT):
+    value = verified_selection()
+    owner = owner.resolve()
+    directory = owner / '.github/workflows'
+    lock = owner / 'platform.lock'
+    paths = list(directory.glob('*.yml'))
+    if directory.resolve() != directory or lock.is_symlink() or any(p.is_symlink() for p in paths):
+        raise ValueError('Expected ordinary owner lock and workflow paths.')
+    pattern = re.compile(r'(Lanrith/lanrith/\.github/workflows/(consumer(?:-qualification)?\.yml)@)[0-9a-f]{40}')
+    pins = [(p, match[2]) for p in paths for match in pattern.finditer(p.read_text())]
+    if len(pins) != 1:
+        raise ValueError('Expected exactly one pinned owner or canary build workflow.')
+    path, workflow = pins[0]
+    canary = workflow == 'consumer-qualification.yml'
+    definition = check_workflow_support(value, qualification=canary)
+    if not canary:
+        require_owner_interface(value, definition)
+
+    original = path.read_bytes()
+    previous_lock = lock.read_bytes() if lock.exists() else None
+    with tempfile.TemporaryDirectory(dir=owner) as folder:
+        work = Path(folder)
+        staged = work/'owner'
+        updated = staged/path.relative_to(owner)
+        updated.parent.mkdir(parents=True)
+        updated.write_text(pattern.sub(lambda match: match[1] + value['signer_commit'], original.decode()))
+        updated.chmod(path.stat().st_mode & 0o777)
+        if not canary:
+            install_jobs(staged, value['signer_commit'], work)
+        selected = work/'platform.lock'
+        selected.write_text(json.dumps(value,sort_keys=True,indent=2)+'\n')
+        descriptor = os.open(owner, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(descriptor,fcntl.LOCK_EX)
+            if path.read_bytes() != original or (lock.read_bytes() if lock.exists() else None) != previous_lock:
+                raise ValueError('Owner selection changed during the update. Rerun it.')
+            if updated.read_bytes() != original:
+                updated.replace(path)
+            if selected.read_bytes() != previous_lock:
+                try:
+                    selected.replace(lock)
+                except OSError:
+                    updated.write_bytes(original)
+                    updated.chmod(path.stat().st_mode & 0o777)
+                    updated.replace(path)
+                    raise
+        finally:
+            os.close(descriptor)
     print('Qualified platform and workflow pins proposed. Review the diff before merging.')
 
 
 if __name__ == '__main__':
     try:
-        main()
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument('--owner', type=Path, default=ROOT)
+        parser.add_argument('--verify-lock', type=Path)
+        args = parser.parse_args()
+        if args.verify_lock:
+            proposed = json.loads(args.verify_lock.read_bytes())
+            if proposed != verified_selection(proposed['version']):
+                raise ValueError('Proposed platform lock differs from the verified selection.')
+            require_owner_interface(proposed)
+            print(proposed['source_commit'])
+        else:
+            main(args.owner.resolve())
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as error:
         raise SystemExit(str(error) if isinstance(error, ValueError) else 'Platform proposal failed closed.')

@@ -1,0 +1,54 @@
+name: Propose template updates
+on:
+  schedule:
+    - cron: '47 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: template-update-proposal
+  cancel-in-progress: false
+jobs:
+  propose:
+    if: github.repository != 'Lanrith/config-template' && github.repository != 'Lanrith/config-template-qualification' && github.ref == 'refs/heads/main' && vars.LANRITH_SIGNING_PROFILE != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: ${{ vars.LANRITH_SIGNING_PROFILE != 'repository' && 'lanrith-updates' || '' }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Install the workflow parser
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --yes python3-yaml
+      - name: Require one scoped update authority
+        env:
+          APP_ID: ${{ vars.LANRITH_UPDATE_APP_ID }}
+          APP_KEY: ${{ secrets.LANRITH_UPDATE_APP_PRIVATE_KEY }}
+          UPDATE_TOKEN: ${{ secrets.LANRITH_UPDATE_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os
+          app=bool(os.environ['APP_ID']) and bool(os.environ['APP_KEY'])
+          token=bool(os.environ['UPDATE_TOKEN'])
+          assert bool(os.environ['APP_ID'])==bool(os.environ['APP_KEY']), 'Provide both GitHub App inputs'
+          assert app != token, 'Configure exactly one scoped GitHub App or update token for the selected signing profile'
+          PY
+      - id: app-token
+        if: vars.LANRITH_UPDATE_APP_ID != ''
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ vars.LANRITH_UPDATE_APP_ID }}
+          private-key: ${{ secrets.LANRITH_UPDATE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Refresh the rolling proposal
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.LANRITH_UPDATE_TOKEN }}
+        run: /usr/bin/python3 -I scripts/propose.py template

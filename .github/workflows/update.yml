@@ -10,7 +10,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   propose:
-    if: github.repository != 'Lanrith/config-template' && github.ref == 'refs/heads/main'
+    if: github.repository != 'Lanrith/config-template' && github.ref == 'refs/heads/main' && vars.LANRITH_SIGNING_PROFILE != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: ${{ vars.LANRITH_SIGNING_PROFILE != 'repository' && 'lanrith-updates' || '' }}
@@ -48,18 +48,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Propose verified production-qualified inputs
-        run: python3 scripts/update-platform.py
-      - id: proposal
-        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
-        with:
-          token: ${{ steps.app-token.outputs.token || secrets.LANRITH_UPDATE_TOKEN }}
-          branch: automation/lanrith-platform
-          title: Review Lanrith platform and workflow update
-          commit-message: Propose verified Lanrith platform and workflow pins
-          body: |
-            Verify the platform version, immutable source and workflow commits, security assessment
-            identity and artifact digests. This proposal does not approve or merge itself.
-          add-paths: |
-            platform.lock
-            .github/workflows/build.yml
+      - name: Refresh the rolling proposal
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.LANRITH_UPDATE_TOKEN }}
+        run: /usr/bin/python3 -I scripts/propose.py platform
