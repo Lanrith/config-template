@@ -1,0 +1,108 @@
+"""Exercise rolling branches in a real local Git repository."""
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+
+def module(name):
+    file = Path(__file__).parents[1] / 'scripts' / (name + '.py')
+    spec = importlib.util.spec_from_file_location(name, file)
+    value = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(value)
+    return value
+
+
+rolling = module('propose')
+template = module('update-template')
+
+
+class Proposals(unittest.TestCase):
+    def test_two_versions_preserve_owner_commit_and_open_one_pr(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        remote = root / 'remote.git'
+        work = root / 'work'
+        tools = root / 'tools'
+        tools.mkdir()
+        subprocess.run(['git', 'init', '--bare', '-q', '-b', 'main', remote], check=True)
+        subprocess.run(['git', 'clone', '-q', remote, work], check=True, capture_output=True)
+
+        def git(*args):
+            return subprocess.check_output(['git', '-C', work, *args], text=True).strip()
+
+        git('config', 'user.email', 'owner@example.test')
+        git('config', 'user.name', 'Owner')
+        (work / 'config.yaml').write_text('owner: first\n')
+        git('add', '.')
+        git('commit', '-qm', 'owner configuration')
+        git('push', '-q', 'origin', 'main')
+        main = git('rev-parse', 'HEAD')
+        (tools / 'update-platform.py').write_text(
+            'from pathlib import Path\nimport sys\n'
+            "(Path(sys.argv[-1])/'platform.lock').write_bytes(Path(__file__).with_name('version').read_bytes())\n"
+        )
+        real_git = rolling.git
+        real_run = subprocess.run
+        prs = []
+
+        def local(repo, *args, **kwargs):
+            if args[:2] == ('remote', 'add'):
+                args = (*args[:3], str(remote))
+            return real_git(repo, *args, **kwargs)
+
+        def run(args, **kwargs):
+            if args[:3] == ['gh', 'pr', 'create']:
+                prs.append({'number': 1, 'state': 'OPEN', 'isCrossRepository': False})
+                return subprocess.CompletedProcess(args, 0)
+            if args[:3] == ['gh', 'pr', 'list']:
+                return subprocess.CompletedProcess(args, 0, stdout=json.dumps(prs).encode())
+            return real_run(args, **kwargs)
+
+        branch = 'automation/lanrith-platform'
+        with (
+            patch.object(rolling, 'git', side_effect=local),
+            patch.object(rolling, 'TOOLS', tools),
+            patch('subprocess.run', side_effect=run),
+        ):
+            (tools / 'version').write_text('1')
+            rolling.propose('platform', 'example/router', main)
+            git('fetch', '-q', 'origin')
+            git('checkout', '-q', '-b', branch, 'origin/' + branch)
+            (work / 'config.yaml').write_text('owner: migrated\n')
+            git('commit', '-qam', 'owner migration')
+            git('push', '-q', 'origin', branch)
+            migration = git('rev-parse', 'HEAD')
+            prs[0]['headRefOid'] = migration
+            (tools / 'version').write_text('2')
+            rolling.propose('platform', 'example/router', main)
+            git('fetch', '-q', 'origin')
+            second = git('rev-parse', 'origin/' + branch)
+            self.assertEqual(git('show', second + ':config.yaml'), 'owner: migrated')
+            self.assertEqual(git('show', second + ':platform.lock'), '2')
+            git('merge-base', '--is-ancestor', migration, second)
+            prs[0]['headRefOid'] = second
+            rolling.propose('platform', 'example/router', main)
+            git('fetch', '-q', 'origin')
+            self.assertEqual(git('rev-parse', 'origin/' + branch), second)
+            self.assertEqual(len(prs), 1)
+
+    def test_conflicting_template_does_not_partially_replace_owner_files(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        owner = home / 'owner'
+        scripts = owner / 'scripts'
+        scripts.mkdir(parents=True)
+        paths = [Path('scripts/a.py'), Path('scripts/z.py')]
+        old = {p: (0o644, b'original\n') for p in paths}
+        new = {p: (0o644, b'new version\n') for p in paths}
+        for path in paths:
+            (owner / path).write_bytes(old[path][1])
+        (owner / paths[1]).write_bytes(b'owner change\n')
+        with self.assertRaisesRegex(template.MergeConflict, 'z.py'):
+            template.apply(owner, old, new, home)
+        self.assertEqual((owner / paths[0]).read_bytes(), b'original\n')
+        self.assertEqual((owner / paths[1]).read_bytes(), b'owner change\n')

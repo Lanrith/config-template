@@ -1,0 +1,32 @@
+name: Release template tools
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-template-tools
+jobs:
+  checks:
+    if: github.repository == 'Lanrith/config-template' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/check.yml
+  publish:
+    needs: checks
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish the reviewed template version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(jq -er '.version | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))' template.lock)
+          gh api repos/"$GITHUB_REPOSITORY"/immutable-releases --jq '.enabled' | grep -qx true
+          if ! gh release view "$tag" > /dev/null 2>&1; then
+            gh release create "$tag" --target "$GITHUB_SHA" --title "Config template $tag" --generate-notes
+          fi
+          test "$(gh api repos/"$GITHUB_REPOSITORY"/commits/"$tag" --jq .sha)" = "$GITHUB_SHA"
+          gh api repos/"$GITHUB_REPOSITORY"/releases/tags/"$tag" --jq '.immutable and (.draft | not) and (.prerelease | not)' | grep -qx true
