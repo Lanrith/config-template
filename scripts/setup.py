@@ -2,6 +2,7 @@
 """Select owner signing controls and import independently managed keys."""
 
 import argparse
+import base64
 import sys
 import json
 import os
@@ -28,7 +29,8 @@ def api(repository, suffix, value=None, method=None):
     args = ['api', 'repos/'+repository+suffix]
     if value is not None:
         args += ['--method', method or ('PUT' if suffix.startswith('/environments/') else 'POST'), '--input', '-']
-    return json.loads(gh(*args, data=json.dumps(value).encode() if value is not None else None))
+    body = gh(*args, data=json.dumps(value).encode() if value is not None else None)
+    return json.loads(body) if body.strip() else None
 
 
 def private_material(path):
@@ -59,6 +61,19 @@ def credential_scope(repository, profile, environment):
     return ['--repo', repository]+(['--env', environment] if profile != 'repository' else [])
 
 
+def store_service_bytes(repository, environment, name, data):
+    """Seal the exact bytes for GitHub, including trailing newlines in native formats."""
+    try:
+        from nacl.public import PublicKey, SealedBox
+    except ImportError:
+        raise ValueError('Install PyNaCl (python3-nacl) to import service credentials.') from None
+    scope = '/environments/'+environment if environment else '/actions'
+    key = api(repository, scope+'/secrets/public-key')
+    box = SealedBox(PublicKey(base64.b64decode(key['key'],validate=True)))
+    encrypted = base64.b64encode(box.encrypt(data)).decode('ascii')
+    api(repository, scope+'/secrets/'+name, {'key_id':key['key_id'],'encrypted_value':encrypted}, method='PUT')
+
+
 def validate_for_import(root):
     # The updater authenticates the selection before its compiler may execute.
     lock = root/'platform.lock'
@@ -87,11 +102,13 @@ def main():
     parser.add_argument('--update-token', type=Path)
     parser.add_argument('--guided', action='store_true')
     parser.add_argument('--service-directory', type=Path, help='Files named by active credential references')
+    parser.add_argument('--service-reference', action='append', help='Import only this active logical reference')
     parser.add_argument('--pcr-key', type=Path)
     parser.add_argument('--serial-hash-file', type=Path)
     parser.add_argument('--recovery-hash-file', type=Path)
     args = parser.parse_args()
     require(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', args.repository), 'Invalid repository.')
+    require(not args.service_reference or args.service_directory, '--service-reference requires --service-directory.')
     if args.guided:
         from guided import configure
         configure(ROOT, args)
@@ -164,8 +181,11 @@ def main():
             store('LANRITH_RELEASE_PASSPHRASE', password, 'lanrith-evidence')
     require(not (args.service_directory and args.service_credentials_file), 'Select one credential import mode.')
     if args.service_directory:
+        names = args.service_reference or sorted(labels)
+        require(set(names) <= labels.keys(), 'Select a credential reference used by an active service.')
         imports = []
-        for reference, variable in labels.items():
+        for reference in names:
+            variable = labels[reference]
             require(isinstance(variable,str) and re.fullmatch(r'LANRITH_SERVICE_[A-Z0-9_]+',variable)
                     and variable!='LANRITH_SERVICE_CREDENTIALS','Expected named service sources.')
             source = args.service_directory/reference
@@ -175,7 +195,8 @@ def main():
             data.decode('utf-8')
             imports.append((variable,data))
         for variable,data in imports:
-            store(variable,data,'lanrith-signing')
+            store_service_bytes(args.repository, 'lanrith-signing' if args.signing_profile != 'repository' else None,
+                                variable,data)
     for name, path in (('LANRITH_SERIAL_PASSPHRASE_HASH',args.serial_hash_file),
                        ('LANRITH_RECOVERY_PASSPHRASE_HASH',args.recovery_hash_file)):
         if path:
@@ -227,7 +248,9 @@ def main():
             data = private_material(args.update_token).strip()
             require(data and all(33 <= byte <= 126 for byte in data), 'Update token has an invalid encoding.')
             gh('secret', 'set', 'LANRITH_UPDATE_TOKEN', *scope, data=data)
-    print('Signing profile '+args.signing_profile+' and selected credential imports verified. No image was built or deployed.')
+    print('Signing profile '+args.signing_profile+' and selected credential imports verified.')
+    if args.guided:
+        print('Review config.yaml, platform.lock, template.lock, the generated workflow and public certificates on your bootstrap PR. A main-branch merge starts the build.')
 
 
 if __name__ == '__main__':

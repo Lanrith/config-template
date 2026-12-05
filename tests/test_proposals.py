@@ -106,3 +106,21 @@ class Proposals(unittest.TestCase):
             template.apply(owner, old, new, home)
         self.assertEqual((owner / paths[0]).read_bytes(), b'original\n')
         self.assertEqual((owner / paths[1]).read_bytes(), b'owner change\n')
+
+    def test_template_update_preserves_base_pin_config_and_owner_workflow_settings(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        owner = home / 'owner'
+        managed = Path('.github/workflows/build.yml')
+        workflow = owner / managed
+        workflow.parent.mkdir(parents=True)
+        upstream = b'name: Build\njobs:\n  image:\n    uses: Lanrith/lanrith/.github/workflows/consumer.yml@'
+        prior = upstream + b'a' * 40 + b'\n    timeout-minutes: 10\n'
+        next_version = upstream + b'b' * 40 + b'\n    timeout-minutes: 20\n'
+        custom = prior.replace(b'a' * 40, b'c' * 40).replace(b'name: Build', b'name: My router')
+        workflow.write_bytes(custom)
+        (owner / 'config.yaml').write_bytes(b'# owner settings\n')
+        template.apply(owner, {managed: (0o644, prior)}, {managed: (0o644, next_version)}, home)
+        self.assertEqual(
+            workflow.read_bytes(), custom.replace(b'timeout-minutes: 10', b'timeout-minutes: 20')
+        )
+        self.assertEqual((owner / 'config.yaml').read_bytes(), b'# owner settings\n')

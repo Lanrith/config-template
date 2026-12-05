@@ -35,8 +35,7 @@ def fresh_assessment(report, selection, now=None):
         raise ValueError('Platform security assessment is stale or future-dated.')
 
 
-def check_workflow_support(selection, *, qualification=False):
-    name = 'consumer-qualification.yml' if qualification else 'consumer.yml'
+def published_workflow(selection, name):
     response = json.loads(run('gh', 'api', 'repos/'+REPOSITORY+
         '/contents/.github/workflows/'+name+'?ref='+selection['signer_commit']))
     if response.get('encoding') != 'base64' or not 0 < response.get('size', 0) <= 65536:
@@ -44,7 +43,12 @@ def check_workflow_support(selection, *, qualification=False):
     source = base64.b64decode(''.join(response['content'].split()), validate=True)
     if len(source) != response['size']:
         raise ValueError('Qualified consumer workflow response is incomplete.')
-    workflow = yaml.safe_load(source)
+    return yaml.safe_load(source)
+
+
+def check_workflow_support(selection, *, qualification=False):
+    name = 'consumer-qualification.yml' if qualification else 'consumer.yml'
+    workflow = published_workflow(selection, name)
     events = workflow.get('on', workflow.get(True, {}))
     if qualification:
         image = workflow.get('jobs', {}).get('image', {})
@@ -59,21 +63,7 @@ def check_workflow_support(selection, *, qualification=False):
     declared = events['workflow_call'].get('secrets', {})
     if not all(name in declared for name in ADDITIONAL_SECRETS):
         raise ValueError('The selected platform predates protected installer and update releases.')
-
-
-def bind_release_secrets(text):
-    """Add the owner secret bindings on the same proposal as the supported workflow pin."""
-    job = next(job for job in yaml.safe_load(text)['jobs'].values()
-               if job.get('uses', '').startswith(REPOSITORY+'/.github/workflows/consumer.yml@'))
-    supplied = job.get('secrets', {})
-    missing = [name for name in ADDITIONAL_SECRETS if name not in supplied]
-    if not missing:
-        return text
-    anchor = '      LANRITH_BOOT_KEY: ${{ secrets.LANRITH_BOOT_KEY }}\n'
-    if text.count(anchor) != 1:
-        raise ValueError('Cannot locate the owner workflow secret mapping.')
-    new = ''.join('      '+name+': ${{ secrets.'+name+' }}\n' for name in missing)
-    return text.replace(anchor, anchor+new)
+    return workflow
 
 
 def verified_selection(version=None):
@@ -143,9 +133,8 @@ def verified_selection(version=None):
         return value
 
 
-def require_owner_interface(selection):
-    response = json.loads(run('gh','api','repos/'+REPOSITORY+'/contents/.github/workflows/consumer.yml?ref='+selection['signer_commit']))
-    workflow = yaml.safe_load(base64.b64decode(response['content']))
+def require_owner_interface(selection, workflow=None):
+    workflow = workflow or check_workflow_support(selection)
     sign = workflow['jobs']['sign']
     events = workflow.get('on', workflow.get(True, {}))
     outputs = events.get('workflow_call', {}).get('outputs', {})
@@ -177,9 +166,9 @@ def main(owner=ROOT):
         raise ValueError('Expected exactly one pinned owner or canary build workflow.')
     path, workflow = pins[0]
     canary = workflow == 'consumer-qualification.yml'
-    check_workflow_support(value, qualification=canary)
+    definition = check_workflow_support(value, qualification=canary)
     if not canary:
-        require_owner_interface(value)
+        require_owner_interface(value, definition)
 
     original = path.read_bytes()
     previous_lock = lock.read_bytes() if lock.exists() else None

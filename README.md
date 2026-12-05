@@ -5,7 +5,7 @@ Use this template to build a router from your own `config.yaml`. A pull request 
 ## Set up an owner repository
 
 1. Choose **Use this template**, create the repository, clone it and create a bootstrap branch. A public repository exposes the committed network configuration, public certificates and release metadata.
-2. Install Git, GitHub CLI, OpenSSL, Python 3 and PyYAML. Authenticate `gh` as an administrator of the new repository.
+2. Install Git, GitHub CLI, OpenSSL, Python 3 and PyYAML. Install PyNaCl (`python3-nacl` on Debian) to import service credential files. Authenticate `gh` as an administrator of the new repository.
 3. Run the guided setup below. For an existing router, have your owner YAML, enrolled boot certificate and corresponding private key available locally. For a new router, setup asks for the WAN and LAN selectors, LAN subnet, DHCP range and an administrator SSH public key.
 4. Review the config, public certificates, locks and workflow diff. Open a PR and merge when **Configuration checks** passes. Review subsequent builds under **Actions → Build router**.
 
@@ -57,6 +57,8 @@ Rotate an individual value with the interactive command below, then dispatch **B
 ```sh
 gh secret set LANRITH_SERVICE_DIRECTORY_BIND --repo OWNER/REPO --env lanrith-signing
 ```
+
+For a multiline credential, use the file importer to preserve its exact bytes, including a final newline. To rotate one entry, pass `--service-directory /private/owner-credentials --service-reference snmp_user` to the same setup command. The importer encrypts the file with GitHub’s public key before sending it. [GitHub secret encryption](https://docs.github.com/en/rest/guides/encrypting-secrets-for-the-rest-api)
 
 Existing owners can retain private `file:` sources and their hosted `LANRITH_SERVICE_CREDENTIALS` bundle of base64-encoded values. Choose one credential source mode for the active services in a hosted build.
 

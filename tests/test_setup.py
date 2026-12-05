@@ -1,6 +1,7 @@
 """Setup reads only owned private files and imports the validated bytes."""
 
 import importlib.util
+import base64
 from pathlib import Path
 import os
 import subprocess
@@ -87,6 +88,25 @@ class SetupInputTests(unittest.TestCase):
                 imported[call.args[2]] = call.kwargs['data']
             self.assertEqual(imported['LANRITH_BOOT_KEY'], (root/'boot.key').read_bytes())
             self.assertEqual(imported['LANRITH_EVIDENCE_KEY'], (root/'evidence.key').read_bytes())
+
+    @unittest.skipUnless(importlib.util.find_spec('nacl'), 'PyNaCl is used for service file imports')
+    def test_service_file_upload_seals_the_exact_bytes_in_the_selected_environment(self):
+        from nacl.public import PrivateKey, SealedBox
+
+        key = PrivateKey.generate()
+        raw = b"literal ${NAME} and 'quotes'\nsecond line\n"
+        name = 'LANRITH_SERVICE_MONITOR'
+        def api(repo, suffix, value=None, method=None):
+            self.assertEqual(repo, 'example/router')
+            if method is None:
+                self.assertEqual(suffix, '/environments/lanrith-signing/secrets/public-key')
+                return {'key':base64.b64encode(bytes(key.public_key)), 'key_id':'key'}
+            self.assertEqual((method, suffix), ('PUT','/environments/lanrith-signing/secrets/'+name))
+            self.assertEqual(value['key_id'], 'key')
+            self.assertEqual(SealedBox(key).decrypt(base64.b64decode(value['encrypted_value'])),raw)
+        with patch.object(setup,'api',side_effect=api) as calls:
+            setup.store_service_bytes('example/router','lanrith-signing',name,raw)
+        self.assertEqual(calls.call_count,2)
 
     def test_private_material_rejects_shared_readable_linked_and_oversized_files(self):
         with tempfile.TemporaryDirectory() as temporary:
