@@ -55,8 +55,21 @@ class PlatformUpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'private signing profiles'):
                 update.check_workflow_support({'signer_commit': 'a'*40})
 
+    def test_qualified_pin_adds_release_secrets_once(self):
+        workflow = (Path(__file__).parents[1]/'.github/workflows/build.yml').read_text()
+        upgraded = update.bind_release_secrets(workflow)
+        self.assertEqual(upgraded, update.bind_release_secrets(upgraded))
+        for name in update.ADDITIONAL_SECRETS:
+            self.assertIn(name+': ${{ secrets.'+name+' }}', upgraded)
+
     def test_profile_support_must_come_from_the_exact_selected_workflow(self):
         source = b'on:\n  workflow_call:\n    inputs:\n      signing-profile:\n        type: string\n        default: protected\n'
+        old = source
+        source += b'    secrets:\n' + b''.join(b'      '+name.encode()+b': {}\n' for name in update.ADDITIONAL_SECRETS)
+        with patch.object(update, 'run', return_value=json.dumps({
+                'encoding': 'base64', 'size': len(old), 'content': base64.b64encode(old).decode()})):
+            with self.assertRaisesRegex(ValueError, 'predates protected'):
+                update.check_workflow_support({'signer_commit': 'a'*40})
         response = {'encoding': 'base64', 'size': len(source),
                     'content': base64.b64encode(source).decode()}
         with patch.object(update, 'run', return_value=json.dumps(response)) as run:

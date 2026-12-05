@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Select private signing controls and import independently managed keys."""
+"""Select owner signing controls and import independently managed keys."""
 
 import argparse
 import json
@@ -62,6 +62,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('repository')
     parser.add_argument('--signing-profile', choices=('protected', 'repository'), default='protected')
+    parser.add_argument('--release-passphrase-file', type=Path)
+    parser.add_argument('--service-credentials-file', type=Path)
     parser.add_argument('--configure-protections', action='store_true')
     parser.add_argument('--import-keys', action='store_true')
     parser.add_argument('--boot-key', type=Path)
@@ -73,8 +75,7 @@ def main():
     args = parser.parse_args()
     require(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', args.repository), 'Invalid repository.')
     repository = api(args.repository, '')
-    require(repository['private'] and repository['default_branch'] == 'main',
-            'Use a private configuration repository with main as its default branch.')
+    require(repository['default_branch'] == 'main', 'Use main as the default branch.')
     require(not args.configure_protections or args.signing_profile == 'protected',
             'Use --configure-protections with the protected signing profile.')
     if args.configure_protections:
@@ -114,6 +115,21 @@ def main():
     if not selected:
         require(repository.get('permissions', {}).get('admin'), 'Repository administration is required to select signing controls.')
         gh('variable', 'set', 'LANRITH_SIGNING_PROFILE', '--repo', args.repository, '--body', args.signing_profile)
+    def store(name, data, environment):
+        gh('secret', 'set', name, *credential_scope(args.repository, args.signing_profile, environment), data=data)
+
+    if args.release_passphrase_file:
+        password = private_material(args.release_passphrase_file).removesuffix(b'\n')
+        require(16 <= len(password) <= 1024 and all(32 <= byte <= 126 for byte in password),
+                'Use 16 to 1024 printable ASCII characters for the release passphrase.')
+        store('LANRITH_RELEASE_PASSPHRASE', password, 'lanrith-signing')
+        if args.signing_profile == 'protected':
+            store('LANRITH_RELEASE_PASSPHRASE', password, 'lanrith-evidence')
+    if args.service_credentials_file:
+        bundle = private_material(args.service_credentials_file)
+        require(len(bundle) <= 48 * 1024 and isinstance(json.loads(bundle), dict),
+                'Supply a JSON credential bundle within the GitHub secret size limit.')
+        store('LANRITH_SERVICE_CREDENTIALS', bundle, 'lanrith-signing')
     if args.import_keys:
         require(args.boot_key is not None and args.evidence_key is not None, 'Provide both existing key paths.')
         boot_key = key_matches(args.boot_key, ROOT/'trust/boot.crt')
@@ -152,7 +168,7 @@ def main():
             data = private_material(args.update_token).strip()
             require(data and all(33 <= byte <= 126 for byte in data), 'Update token has an invalid encoding.')
             gh('secret', 'set', 'LANRITH_UPDATE_TOKEN', *scope, data=data)
-    print('Private signing profile '+args.signing_profile+' and selected credential imports verified. No image was built or deployed.')
+    print('Signing profile '+args.signing_profile+' and selected credential imports verified. No image was built or deployed.')
 
 
 if __name__ == '__main__':
