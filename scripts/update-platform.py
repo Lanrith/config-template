@@ -13,6 +13,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = 'Lanrith/lanrith'
+RELEASE_SECRETS = ('LANRITH_RELEASE_PASSPHRASE', 'LANRITH_SERVICE_CREDENTIALS')
+ADDITIONAL_SECRETS = ('LANRITH_PCR_KEY', 'LANRITH_PCR_CERTIFICATE',
+                      'LANRITH_RECOVERY_PASSPHRASE_HASH', *RELEASE_SECRETS)
 
 
 def run(*argv):
@@ -48,6 +51,25 @@ def check_workflow_support(selection, *, qualification=False):
     profile = events.get('workflow_call', {}).get('inputs', {}).get('signing-profile')
     if profile != {'type': 'string', 'default': 'protected'}:
         raise ValueError('This template needs a qualified platform with private signing profiles. Keep the existing pin until one is published.')
+
+    declared = events['workflow_call'].get('secrets', {})
+    if not all(name in declared for name in ADDITIONAL_SECRETS):
+        raise ValueError('The selected platform predates protected installer and update releases.')
+
+
+def bind_release_secrets(text):
+    """Add the owner secret bindings on the same proposal as the supported workflow pin."""
+    job = next(job for job in yaml.safe_load(text)['jobs'].values()
+               if job.get('uses', '').startswith(REPOSITORY+'/.github/workflows/consumer.yml@'))
+    supplied = job.get('secrets', {})
+    missing = [name for name in ADDITIONAL_SECRETS if name not in supplied]
+    if not missing:
+        return text
+    anchor = '      LANRITH_BOOT_KEY: ${{ secrets.LANRITH_BOOT_KEY }}\n'
+    if text.count(anchor) != 1:
+        raise ValueError('Cannot locate the owner workflow secret mapping.')
+    new = ''.join('      '+name+': ${{ secrets.'+name+' }}\n' for name in missing)
+    return text.replace(anchor, anchor+new)
 
 
 def main():
@@ -119,11 +141,16 @@ def main():
         if len(pins) != 1:
             raise ValueError('Expected exactly one pinned owner or canary build workflow.')
         check_workflow_support(value, qualification=pins[0][0] == 'consumer-qualification.yml')
-        (ROOT/'platform.lock').write_text(json.dumps(value, sort_keys=True, indent=2)+'\n')
+        workflows = {}
         for path in (ROOT/'.github/workflows').glob('*.yml'):
             text = path.read_text()
+            if REPOSITORY+'/.github/workflows/consumer.yml@' in text:
+                text = bind_release_secrets(text)
             text = re.sub(r'(Lanrith/lanrith/\.github/workflows/consumer(?:-qualification)?\.yml@)[0-9a-f]{40}',
                           r'\g<1>'+value['signer_commit'], text)
+            workflows[path] = text
+        (ROOT/'platform.lock').write_text(json.dumps(value, sort_keys=True, indent=2)+'\n')
+        for path, text in workflows.items():
             path.write_text(text)
     print('Qualified platform and workflow pins proposed. Review the diff before merging.')
 

@@ -1,8 +1,8 @@
 # Lanrith configuration template
 
-Use this template to create a **private** repository for your router's hardware
+Use this template to create an owner repository for your router's hardware
 and network intent. GitHub can propose platform updates, validate reviewed
-changes, assemble an owner-signed image and publish a private deployment release.
+changes, assemble an owner-signed image and publish a deployment release.
 Your network configuration and deployment provenance stay in your repository.
 
 Platform selection requires a published release with passing native and
@@ -19,7 +19,7 @@ access explicitly and select IPv4 masquerading separately with
 
 Local commands require Python 3 with PyYAML, GitHub CLI and OpenSSL.
 
-1. Create a private repository from this template with `main` as its default
+1. Create a repository from this template with `main` as its default
    branch. Replace the synthetic selectors, addresses and administrator key in
    `config.yaml`. Enable only the services you need.
    Run `python3 scripts/initialize.py` once to generate the permanent device
@@ -79,6 +79,33 @@ App. For changes you author yourself, use a trusted reviewer or the local build
 path; GitHub does not permit self-approval under this policy. Repository-secret
 users must manage their own review process and restrict write access to
 trusted people.
+
+## Protected installer and update releases
+
+For a public owner repository, select a qualified platform that supports protected
+releases. Review the workflow pin and the new secret bindings in the platform
+update PR. Private owners can also enable release protection.
+
+Keep credential values out of the repository and its history. Reference them in
+the configuration and import their values from an owner-only JSON file mapping
+each reference to its base64-encoded bytes. Import the release passphrase and
+service credentials with the same signing profile you selected during setup.
+
+```sh
+python3 scripts/setup.py OWNER/REPO --signing-profile protected \
+  --release-passphrase-file /private/release.passphrase \
+  --service-credentials-file /private/services.json
+```
+
+Public owner builds require the release passphrase. The protected profile stores
+it in both signing and evidence environments. The repository profile uses one
+repository secret. Network configuration and Git history remain visible to anyone
+who can read the owner repository.
+
+Flash the assembled installer image with a raw-image writer. For split downloads,
+run the platform's Python `scripts/release/lanrith_release.py prepare-installer`
+command first. Boot the installer and unlock it with the release passphrase.
+Use `prepare-update` to prepare the verified update for an installed router.
 
 ## Signing profiles
 
