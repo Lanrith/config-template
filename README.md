@@ -17,7 +17,7 @@ Setup keeps the permanent machine ID and existing authorities on reruns. Newly g
 
 ### Manual setup
 
-Edit `config.yaml`, or replace it with your existing owner config. Set the hostname, MAC selectors, permanent machine ID, admin SSH public key and release image ID. For a fresh copy of the starter, `python3 scripts/initialize.py` replaces its example machine ID. Commit your public boot and evidence certificates under `trust/`. TPM builds also require `trust/pcr.crt`. Boot and evidence each have their own signing authority.
+Edit `config.yaml`, or replace it with your existing owner config. Set the hostname, MAC selectors, permanent machine ID, admin SSH public key and release image ID. For a fresh copy of the starter, `python3 scripts/initialize.py` replaces its example machine ID. Commit your public boot and evidence certificates under `trust/`. Guided setup creates an RSA-2048 TPM policy authority with exponent 65537 at `trust/pcr.crt`. Existing TPM owners can retain a compatible enrolled boot authority for that role. Boot and evidence each have their own signing authority.
 
 ```sh
 python3 scripts/update-platform.py
