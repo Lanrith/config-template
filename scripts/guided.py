@@ -122,7 +122,7 @@ def authorities(root, args, tpm):
     args.import_keys = True
 
 
-def configure(root, args):
+def configure(root, args, validate_owner):
     os.umask(0o077)
     value = starter(root)
     subprocess.run(
@@ -130,9 +130,18 @@ def configure(root, args):
     )
     tpm = value['hardware'].get('boot', {}).get('tpm', 'required') == 'required'
     authorities(root, args, tpm)
+    references = validate_owner(root)
+    if references:
+        print('Active service credentials:')
+        for reference, variable in sorted(references.items()):
+            print('  ' + reference + ' -> ' + (variable or 'private file'))
     args.configure_protections = args.signing_profile != 'repository'
     args.release_passphrase_file = Path(prompt('Private release passphrase file')).expanduser()
-    if value.get('credentials'):
+    if references and all(variable is None for variable in references.values()):
+        args.service_credentials_file = Path(
+            prompt('Private JSON service credential bundle')
+        ).expanduser()
+    elif references:
         args.service_directory = Path(
             prompt('Private directory containing one file per active credential reference')
         ).expanduser()
@@ -146,3 +155,4 @@ def configure(root, args):
     args.update_app_id = prompt('Update App ID')
     args.update_app_key = Path(prompt('Update App private key file')).expanduser()
     args.import_update_credentials = True
+    return references

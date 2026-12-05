@@ -109,9 +109,10 @@ def main():
     args = parser.parse_args()
     require(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', args.repository), 'Invalid repository.')
     require(not args.service_reference or args.service_directory, '--service-reference requires --service-directory.')
+    labels = None
     if args.guided:
         from guided import configure
-        configure(ROOT, args)
+        labels = configure(ROOT, args, validate_for_import)
     repository = api(args.repository, '')
     require(repository['default_branch'] == 'main', 'Use main as the default branch.')
     variables = api(args.repository, '/actions/variables?per_page=100')
@@ -167,11 +168,8 @@ def main():
     def store(name, data, environment):
         gh('secret', 'set', name, *credential_scope(args.repository, args.signing_profile, environment), data=data)
 
-    labels = validate_for_import(ROOT) if args.guided or args.service_directory else {}
-    if labels:
-        print('Active credential references:')
-        for reference, variable in sorted(labels.items()):
-            print('  '+reference+' -> '+(variable or 'private file'))
+    if args.service_directory and labels is None:
+        labels = validate_for_import(ROOT)
     if args.release_passphrase_file:
         password = private_material(args.release_passphrase_file).removesuffix(b'\n')
         require(16 <= len(password) <= 1024 and all(32 <= byte <= 126 for byte in password),
