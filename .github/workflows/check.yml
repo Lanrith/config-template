@@ -5,6 +5,9 @@ on:
     branches: [main]
   workflow_dispatch:
   workflow_call:
+    outputs:
+      ready:
+        value: ${{ jobs.configuration.outputs.ready }}
 permissions:
   contents: read
 jobs:
@@ -12,6 +15,8 @@ jobs:
     name: Configuration checks
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      ready: ${{ steps.compiler.outputs.ready }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,34 +28,69 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
           persist-credentials: false
           path: reviewed
+      - name: Install the YAML parser
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --yes python3-yaml
+      - name: Check template migration conflicts
+        run: |
+          if test -f owner/template.lock; then
+            jq -e 'has("pending") | not' owner/template.lock > /dev/null || {
+              echo 'Resolve the files in template.lock and run scripts/update-template.py --accept-resolutions.' >&2
+              exit 1
+            }
+          fi
       - id: compiler
-        name: Select the compiler from reviewed configuration
+        name: Admit the compiler selection before checkout
         env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_REPOSITORY: ${{ github.repository }}
           BOOTSTRAP_COMPILER: 167d5e841f46a24110fdc60cc3bf39fe75918c22
         run: |
-          python3 - <<'PY'
-          import json,os,pathlib,re
-          lock=pathlib.Path('reviewed/platform.lock')
-          commit=json.loads(lock.read_text())['source_commit'] if lock.exists() else os.environ['BOOTSTRAP_COMPILER']
-          assert re.fullmatch(r'[0-9a-f]{40}',commit), 'Reviewed compiler identity is invalid'
-          with open(os.environ['GITHUB_OUTPUT'],'a') as stream: stream.write('sha='+commit+'\n')
-          PY
+          if test -f owner/platform.lock; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+            if cmp -s reviewed/platform.lock owner/platform.lock; then
+              sha=$(python3 -c 'import json; print(json.load(open("reviewed/platform.lock"))["source_commit"])')
+            else
+              sha=$(/usr/bin/python3 -I reviewed/scripts/update-platform.py --verify-lock owner/platform.lock)
+            fi
+          elif test -f reviewed/platform.lock; then
+            echo "Restore the reviewed platform.lock." >&2
+            exit 1
+          else
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+            if [[ "$OWNER_REPOSITORY" != "Lanrith/config-template" ]] && ! grep -qx 'hostname: example-router' owner/config.yaml; then
+              echo "Run scripts/update-platform.py and commit the verified platform.lock before merging this config." >&2
+              exit 1
+            fi
+            sha="$BOOTSTRAP_COMPILER"
+            echo "Run python3 scripts/setup.py OWNER/REPO --guided to prepare the first release." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Lanrith/lanrith
           ref: ${{ steps.compiler.outputs.sha }}
           persist-credentials: false
           path: tools
-      - name: Install the YAML parser
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install --yes python3-yaml
-      - name: Validate configuration without signing material
+      - name: Validate starter
+        if: github.repository == 'Lanrith/config-template'
         working-directory: tools
-        run: python3 -m lanrith validate ../owner/config.yaml
-      - name: Check protected local credential inputs
-        working-directory: owner
-        run: python3 -B -m unittest discover -s tests -v
+        run: /usr/bin/python3 -m lanrith validate ../owner/config.yaml
       - name: Check the owner lock and integration inventory
-        if: github.repository != 'Lanrith/config-template'
-        run: python3 owner/scripts/check.py --owner owner --tools tools
+        if: github.repository != 'Lanrith/config-template' && hashFiles('owner/platform.lock') != ''
+        working-directory: tools
+        run: |
+          /usr/bin/python3 -m lanrith validate-owner --owner ../owner | tee -a "$GITHUB_STEP_SUMMARY"
+  tooling:
+    name: Template tools
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install --yes python3-yaml python3-nacl
+          /usr/bin/python3 -B -m unittest discover -s tests -v

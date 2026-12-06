@@ -6,6 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 import unittest
+import yaml
 from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('update_platform', Path(__file__).parents[1]/'scripts/update-platform.py')
@@ -55,12 +56,15 @@ class PlatformUpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'private signing profiles'):
                 update.check_workflow_support({'signer_commit': 'a'*40})
 
-    def test_qualified_pin_adds_release_secrets_once(self):
-        workflow = (Path(__file__).parents[1]/'.github/workflows/build.yml').read_text()
-        upgraded = update.bind_release_secrets(workflow)
-        self.assertEqual(upgraded, update.bind_release_secrets(upgraded))
-        for name in update.ADDITIONAL_SECRETS:
-            self.assertIn(name+': ${{ secrets.'+name+' }}', upgraded)
+    def test_owner_release_requires_both_named_inputs_and_a_preflight_output(self):
+        workflow = b'on:\n  workflow_call:\n    outputs:\n      request-sha256: {}\njobs:\n  sign:\n    steps:\n      - env: {OWNER_SERVICE_0: example}\n'
+        for source, supports in ((workflow, True), (workflow.replace(b'request-sha256', b'old'), False)):
+            definition = yaml.safe_load(source)
+            if supports:
+                update.require_owner_interface({'signer_commit':'a'*40}, definition)
+            else:
+                with self.assertRaisesRegex(ValueError,'qualified Lanrith release'):
+                    update.require_owner_interface({'signer_commit':'a'*40}, definition)
 
     def test_profile_support_must_come_from_the_exact_selected_workflow(self):
         source = b'on:\n  workflow_call:\n    inputs:\n      signing-profile:\n        type: string\n        default: protected\n'

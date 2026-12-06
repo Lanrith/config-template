@@ -1,192 +1,87 @@
-# Lanrith configuration template
+# Lanrith router configuration
 
-Use this template to create an owner repository for your router's hardware
-and network intent. GitHub can propose platform updates, validate reviewed
-changes, assemble an owner-signed image and publish a deployment release.
-Your network configuration and deployment provenance stay in your repository.
+Use this template to build a router from your own `config.yaml`. A pull request checks the configuration. Merging an image change to `main` publishes a signed installer and update in your repository’s Releases. You choose when to install them.
 
-Platform selection requires a published release with passing native and
-supply-chain evidence. Missing, stale or revoked evidence blocks assembly.
-A template and a signed prerelease do not establish production readiness.
+## Set up an owner repository
 
-`access.rules` is an ordered list of generic allow/deny rules. An optional
-`name` makes each rule easier to read and is retained in resolved configuration;
-renaming a rule does not change its permissions. The examples grant Internet
-access explicitly and select IPv4 masquerading separately with
-`uplink.masquerade`.
-
-## Setup
-
-Local commands require Python 3 with PyYAML, GitHub CLI and OpenSSL.
-
-1. Create a repository from this template with `main` as its default
-   branch. Replace the synthetic selectors, addresses and administrator key in
-   `config.yaml`. Enable only the services you need.
-   Run `python3 scripts/initialize.py` once to generate the permanent device
-   identity. Commit this field and preserve it across updates, key rotation and
-   recovery; changing it breaks encrypted state discovery. For an existing
-   installation, retain its current machine ID instead of generating a new one.
-2. Use your established key-management process to create or select a boot/verity
-   key and certificate, and a **separate** deployment-evidence key/certificate.
-   Keep the private keys outside Git. Commit only the public certificates at
-   `trust/boot.crt` and `trust/evidence.crt`.
-3. Run `python3 scripts/update-platform.py` to select a qualified platform and pin
-   its artifacts and reusable workflow. Review and commit the resulting lock
-   and workflow diff. Push this reviewed bootstrap commit to `main` before
-   selecting a signing profile below. Setup fails clearly if no qualified
-   release exists.
-   This template also refuses an older qualified workflow that lacks its
-   signing-profile interface, before changing the existing lock.
-4. Select a signing profile as a repository administrator. The default
-   `protected` profile uses `python3 scripts/setup.py OWNER/REPO
-   --configure-protections`. It installs a main-branch ruleset requiring review
-   and configuration checks, and three environments restricted to protected
-   branches. For a private repository on GitHub Free, use `python3
-   scripts/setup.py OWNER/REPO --signing-profile repository`. This uses ordinary
-   repository Actions secrets and trusts every repository writer. Both commands
-   set the non-secret repository variable `LANRITH_SIGNING_PROFILE`; the default
-   remains `protected` if it is unset. See [signing profiles](#signing-profiles).
-5. Import the existing private material using `scripts/setup.py OWNER/REPO
-   --import-keys --boot-key /private/boot.key --evidence-key /private/evidence.key`.
-   Add `--signing-profile repository` for the repository-secret profile. The
-   command checks key/certificate matches and separate authorities, reads from
-   protected local files, and writes secrets through standard input into the
-   selected scope. It does not generate keys. Store recovery copies offline.
-6. For automatic update PRs, configure the update authority in `lanrith-updates`
-   for the protected profile, or as repository secrets for the repository profile.
-   Prefer a GitHub App
-   installed only on this configuration repository, with Contents, Pull requests
-   and Workflows read/write permissions. Give it no branch-protection bypass.
-   Import its existing private key with `scripts/setup.py OWNER/REPO
-   --import-update-credentials --update-app-id APP_ID --update-app-key
-   /private/update-app.key`. A repository-scoped fine-grained token with the same
-   permissions is an alternative: use `--update-token /private/update.token`.
-   Add `--signing-profile repository` when importing repository credentials.
-   Select one authority and retain its normal rotation process. The default
-   `GITHUB_TOKEN` cannot update the pinned workflow files.
-   Manual updates need no stored update credential: run
-   `python3 scripts/update-platform.py` with your local GitHub CLI authentication,
-   review the diff and open a PR. Disable the **Propose platform updates**
-   workflow if you choose manual updates; an unconfigured scheduled run fails
-   before creating a proposal. Signing and merged-config builds still work.
-7. Push reviewed configuration through a pull request. Merging to main builds
-   and publishes a private deployment release. Deployment and reboot are
-   separate operator actions.
-
-The protected profile requires an independent approving reviewer. A sole
-maintainer can review update pull requests authored by the configured GitHub
-App. For changes you author yourself, use a trusted reviewer or the local build
-path; GitHub does not permit self-approval under this policy. Repository-secret
-users must manage their own review process and restrict write access to
-trusted people.
-
-## Protected installer and update releases
-
-For a public owner repository, select a qualified platform that supports protected
-releases. Review the workflow pin and the new secret bindings in the platform
-update PR. Private owners can also enable release protection.
-
-Keep credential values out of the repository and its history. Reference them in
-the configuration and import their values from an owner-only JSON file mapping
-each reference to its base64-encoded bytes. Import the release passphrase and
-service credentials with the same signing profile you selected during setup.
+1. Choose **Use this template**, create the repository, clone it and create a bootstrap branch. A public repository exposes the committed network configuration, public certificates and release metadata.
+2. Install Git, GitHub CLI, OpenSSL, Python 3 and PyYAML. Install PyNaCl (`python3-nacl` on Debian) to import service credential files. Authenticate `gh` as an administrator of the new repository.
+3. Run the guided setup below. For an existing router, have your owner YAML, enrolled boot certificate and corresponding private key available locally. For a new router, setup asks for the WAN and LAN selectors, LAN subnet, DHCP range and an administrator SSH public key.
+4. Review the config, public certificates, locks and workflow diff. Open a PR and merge when **Configuration checks** passes. Review subsequent builds under **Actions → Build router**.
 
 ```sh
-python3 scripts/setup.py OWNER/REPO --signing-profile protected \
-  --release-passphrase-file /private/release.passphrase \
-  --service-credentials-file /private/services.json
+python3 scripts/setup.py OWNER/REPO --guided --signing-profile solo
 ```
 
-Public owner builds require the release passphrase. The protected profile stores
-it in both signing and evidence environments. The repository profile uses one
-repository secret. Network configuration and Git history remain visible to anyone
-who can read the owner repository.
+Setup keeps the permanent machine ID and existing authorities on reruns. Newly generated private keys go in the private backup directory you select outside the checkout. Store an independent offline backup. A fresh device and release stream can use a new identity. Preserve the existing identity and a monotonic sequence for an in-place router update.
 
-Flash the assembled installer image with a raw-image writer. For split downloads,
-run the platform's Python `scripts/release/lanrith_release.py prepare-installer`
-command first. Boot the installer and unlock it with the release passphrase.
-Use `prepare-update` to prepare the verified update for an installed router.
+### Manual setup
+
+Edit `config.yaml`, or replace it with your existing owner config. Set the hostname, MAC selectors, permanent machine ID, admin SSH public key and release image ID. For a fresh copy of the starter, `python3 scripts/initialize.py` replaces its example machine ID. Commit your public boot and evidence certificates under `trust/`. Guided setup creates an RSA-2048 TPM policy authority with exponent 65537 at `trust/pcr.crt`. Existing TPM owners can retain a compatible enrolled boot authority for that role. Boot and evidence each have their own signing authority.
+
+```sh
+python3 scripts/update-platform.py
+python3 scripts/setup.py OWNER/REPO --signing-profile solo --configure-protections
+python3 scripts/setup.py OWNER/REPO --signing-profile solo --import-keys \
+  --boot-key /private/boot.key --evidence-key /private/evidence.key \
+  --pcr-key /private/pcr.key --recovery-hash-file /private/recovery.hash \
+  --release-passphrase-file /private/release.passphrase \
+  --service-directory /private/owner-credentials
+```
+
+Use the flags for your declared features. Serial login takes `--serial-hash-file`. Keep private input files owned by the calling user with mode `0600`. Public builds require a release passphrase of 16–1024 printable ASCII characters. Setup stores it in both signing and evidence environments. Save it separately from your release downloads. The platform updater verifies the latest immutable, stable release, its attestations and current security assessment. It reports when the required build interface is still awaiting publication.
+
+Install an owner-controlled GitHub App on this repository with **Contents**, **Pull requests** and **Workflows** write access. Import its credentials into the update environment.
+
+```sh
+python3 scripts/setup.py OWNER/REPO --signing-profile solo --import-update-credentials \
+  --update-app-id APP_ID --update-app-key /private/update-app.key
+```
+
+A fine-grained token restricted to this repository with the same permissions also works with `--update-token /private/update.token`. Use one update authority. Keep merge approval with the owner.
+
+## Router settings and service secrets
+
+The configuration holds network intent, hardware observations under `hardware.facts`, retained addresses under `translation.nat64.retained_allocations` and credential references. The lockfiles select releases. Custom extensions can use `extensions.lock` and a reviewed file tree under `extensions/ID/root/`.
+
+```yaml
+credentials:
+  directory_bind: "${LANRITH_SERVICE_DIRECTORY_BIND}"
+  vpn_bgp: "${LANRITH_SERVICE_VPN_BGP}"
+```
+
+The directory declaration refers to `credential: directory_bind`. Locally, launch the builder with `LANRITH_SERVICE_DIRECTORY_BIND` set by your secret manager. In Actions, store the same name in `lanrith-signing`. During setup, `--service-directory` reads one private file per active logical reference, such as `/private/owner-credentials/directory_bind`. Validation lists the names without reading their values.
+
+Rotate an individual value with the interactive command below, then dispatch **Build router** on `main`. The assembly step checks the native format of each active credential. Each installed slot keeps the credentials from its own build.
+
+```sh
+gh secret set LANRITH_SERVICE_DIRECTORY_BIND --repo OWNER/REPO --env lanrith-signing
+```
+
+For a multiline credential, use the file importer to preserve its exact bytes, including a final newline. To rotate one entry, pass `--service-directory /private/owner-credentials --service-reference snmp_user` to the same setup command. The importer encrypts the file with GitHub’s public key before sending it. [GitHub secret encryption](https://docs.github.com/en/rest/guides/encrypting-secrets-for-the-rest-api)
+
+Existing owners can retain private `file:` sources and their hosted `LANRITH_SERVICE_CREDENTIALS` bundle of base64-encoded values. Choose one credential source mode for the active services in a hosted build.
+
+## Authentik VLAN assignment
+
+If your switches use RADIUS MAC admission, set the default network for an unregistered device in `identity.radius.admission.network`. Map exact Authentik group names to your declared networks under `vlan_groups`, for example `vlan-untrusted: untrusted`. An active device with one matching group gets that network's VLAN. [Lanrith configuration reference](https://github.com/Lanrith/lanrith/blob/main/docs/configuration.md#assign-vlans-from-authentik)
 
 ## Signing profiles
 
-| Profile | Key storage | Repository writer access | GitHub plan |
-| --- | --- | --- | --- |
-| `protected` (default) | Separate signing, evidence and update environments | Main reviews and checks are enforced; signing environments allow protected branches only | A plan supporting private rulesets and environments |
-| `repository` | Repository Actions secrets; separate boot and evidence keys | Every writer is trusted with signing authority because a writer can change workflows to request secrets | Works with private repositories on Free |
+| Profile | Review and secret scope |
+| --- | --- |
+| `solo` | Main requires a PR and passing **Configuration checks**. A single owner can merge. Signing, evidence and updates each have their own environment limited to the branch `main`. |
+| `protected` | Main also requires an independent approving review. Each environment admits protected branches. This is the default for setup. |
+| `repository` | Keys and service secrets live at repository scope. Every writer can change a workflow to read them. This supports owners without environment protection. Omit `--configure-protections`. |
 
-GitHub documents [repository secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)
-and [private environment availability](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments).
-There is no automatic fallback between profiles. Setup refuses an existing
-profile mismatch before importing keys. To change profiles, review who can
-write workflows, remove the old secrets and variable, then rerun setup for the
-new scope.
+PR checks compile the config using the reviewed platform. If the PR changes the lock, the base branch’s updater verifies the candidate release before the candidate compiler runs. The pinned reusable workflow admits the merged request. The owner workflow runs the matching platform assembly jobs so its named environment secrets resolve in the owning repository. Assembly runs offline. A separate runner verifies both products and signs release evidence. [GitHub Actions secret scopes](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)
 
-Both profiles admit the public platform before accessing keys, allow signing
-only on a main-branch push or manual run, assemble offline and sign evidence
-on a separate runner. The build workflow requires its own successful
-configuration check before calling the signing workflow, including on accounts
-without branch protection. Pull requests have no signing path. Repository scope
-cannot stop a repository writer from creating a different workflow that reads
-the same secrets; use the protected or
-[local build path](https://github.com/Lanrith/lanrith/blob/main/docs/build-and-trust.md)
-when that trust model does not fit.
+## Updates and downloads
 
-Boot secrets are `LANRITH_BOOT_KEY` and `LANRITH_BOOT_CERTIFICATE` in
-`lanrith-signing`. Evidence secrets are `LANRITH_EVIDENCE_KEY` and
-`LANRITH_EVIDENCE_CERTIFICATE` in `lanrith-evidence`. In repository mode, those
-four names are repository secrets instead. A certificate is public; its
-corresponding private key is the credential. Optional serial login also needs
-`LANRITH_SERIAL_PASSPHRASE_HASH` in the selected boot scope; supply the scrypt
-hash using your private provisioning process, never in Git or a command argument.
+The daily base check refreshes `automation/lanrith-platform`. If the next release needs a config migration, commit the fix on that PR. A second release updates that branch and preserves your commits. The separate daily template check refreshes `automation/lanrith-template`, using `template.lock` and a three-way merge of managed tools, tests and workflows. When template edits overlap yours, the PR lists the affected files in `template.lock`. Resolve them on the branch and run `python3 scripts/update-template.py --accept-resolutions` to keep the reviewed contents and advance the lock. Both checks also support manual dispatch.
 
-Update authority is separate: `LANRITH_UPDATE_APP_ID` is an Actions variable
-and `LANRITH_UPDATE_APP_PRIVATE_KEY` is a secret, or use the
-`LANRITH_UPDATE_TOKEN` secret. Use the selected profile's repository or
-`lanrith-updates` scope. The update job receives only its update credential and
-requests only the three repository permissions above. Repository writers can
-change that job too; environment isolation is provided by the protected profile.
+For an owner created before versioned template releases, run the new `scripts/update-template.py --owner /path/to/owner --adopt-from TEMPLATE_COMMIT` from a checkout of the versioned template. Use the original template commit, review the migration and commit the resulting lock. Template maintainers bump `template.lock` through a reviewed PR and dispatch **Release template tools** on main with immutable releases enabled.
 
-An owner deployment sequence is `release.sequence_floor + GITHUB_RUN_NUMBER`.
-If you recreate the workflow/repository or restore an older checkout, raise the
-floor above every previously issued deployment sequence before building. Never
-reuse a sequence. Check the signed deployment metadata before staging.
+An image-affecting merge or manual rebuild publishes `deployment-N`. The sequence is `release.sequence_floor + GITHUB_RUN_NUMBER`. When recreating a repository or workflow for an existing router, raise the floor above the highest issued sequence. A retry verifies an existing release for the same commit and sequence. Release notes include the pinned base and the exact installer and update preparation commands.
 
-## Updates and trust
-
-The daily 04:17 UTC job proposes a new qualified platform lock and matching
-reusable workflow commit. It verifies published provenance but does not merge
-or approve its own PR. Review source/workflow pins and security changes. Merged
-changes trigger the full private build. A fresh inventory-bound security
-assessment is required even if the platform version has not changed.
-The scoped App/token makes the proposal's normal PR checks run automatically.
-See the [PR action's token requirements](https://github.com/peter-evans/create-pull-request#token)
-when configuring or rotating this authority.
-
-PR validation uses the compiler selected by the reviewed base branch. A
-proposed platform compiler and build workflow run only after that update is
-reviewed and merged to main. If an update adds configuration fields, merge its
-platform selection first, then propose the new fields against that compiler.
-
-The reusable workflow verifies the platform, compiler and matching builder
-before extracting or executing them. It assembles offline with boot keys in
-private tmpfs, then signs private DSSE SLSA evidence on a fresh job with a
-separate authority. Private provenance records the signing profile and whether
-environment protection was required. It does not certify an owner image's
-SLSA level; the public platform's assessed SLSA Build L3 evidence remains
-independently verified in both profiles. No public transparency log is used
-for owner provenance. Review that privacy boundary before enabling public
-keyless owner provenance or making this repository public.
-
-## Integrations
-
-Built-in DNS, DHCP and NTP need only configuration flags. Advanced integrations
-have exact reviewed file inventories, feature declarations, health units and
-manifest digests in `extensions.lock`. Place their files under
-`extensions/ID/root/`; see the [OS integration contract](https://github.com/Lanrith/lanrith/blob/main/docs/configuration.md).
-No owner build hooks run with keys present. Additional packages need separate
-reviewed source, package and security evidence; flags do not install packages.
-
-Keep private configuration, certificates, extensions, published images and
-provenance backed up alongside an offline recovery key. See
-[operations](https://github.com/Lanrith/lanrith/blob/main/docs/operations.md) before
-an initial install, update, rollback or trust rotation.
+Download all assets and verify them against your independently trusted boot certificate. A public deployment includes a bootable installer with its encrypted payload, an encrypted update, signed download index and signed provenance. Decrypted updates and installed roots contain service credentials. Keep the passphrase and offline recovery keys separately. [Lanrith operations](https://github.com/Lanrith/lanrith/blob/main/docs/operations.md) · [Local build and trust](https://github.com/Lanrith/lanrith/blob/main/docs/build-and-trust.md)

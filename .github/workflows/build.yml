@@ -5,6 +5,8 @@ on:
     paths:
       - config.yaml
       - platform.lock
+      - hardware-facts.json
+      - translation-allocations.json
       - extensions.lock
       - extensions/**
       - trust/**
@@ -12,12 +14,15 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: release-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   configuration:
     uses: ./.github/workflows/check.yml
   image:
     needs: configuration
-    if: github.repository != 'Lanrith/config-template' && github.ref == 'refs/heads/main'
+    if: needs.configuration.outputs.ready == 'true' && github.repository != 'Lanrith/config-template' && github.ref == 'refs/heads/main' && vars.LANRITH_SIGNING_PROFILE != ''
     permissions:
       contents: write
       actions: read
@@ -25,7 +30,6 @@ jobs:
     with:
       publish: true
       signing-profile: ${{ vars.LANRITH_SIGNING_PROFILE || 'protected' }}
-    # update-platform.py adds the release secrets when it selects a compatible workflow.
     secrets:
       LANRITH_BOOT_KEY: ${{ secrets.LANRITH_BOOT_KEY }}
       LANRITH_BOOT_CERTIFICATE: ${{ secrets.LANRITH_BOOT_CERTIFICATE }}
