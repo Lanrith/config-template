@@ -61,17 +61,17 @@ def credential_scope(repository, profile, environment):
     return ['--repo', repository]+(['--env', environment] if profile != 'repository' else [])
 
 
-def store_service_bytes(repository, environment, name, data):
-    """Seal the exact bytes for GitHub, including trailing newlines in native formats."""
+def store_secret_bytes(repository, environment, name, data):
+    """Seal the file as supplied, including any final PEM or service-file newline."""
     try:
         from nacl.public import PublicKey, SealedBox
     except ImportError:
-        raise ValueError('Install PyNaCl (python3-nacl) to import service credentials.') from None
-    scope = '/environments/'+environment if environment else '/actions'
-    key = api(repository, scope+'/secrets/public-key')
-    box = SealedBox(PublicKey(base64.b64decode(key['key'],validate=True)))
+        raise ValueError('Install PyNaCl (python3-nacl) to import signing files or service credentials.') from None
+    scope = '/environments/' + environment if environment else '/actions'
+    key = api(repository, scope + '/secrets/public-key')
+    box = SealedBox(PublicKey(base64.b64decode(key['key'], validate=True)))
     encrypted = base64.b64encode(box.encrypt(data)).decode('ascii')
-    api(repository, scope+'/secrets/'+name, {'key_id':key['key_id'],'encrypted_value':encrypted}, method='PUT')
+    api(repository, scope + '/secrets/' + name, {'key_id': key['key_id'], 'encrypted_value': encrypted}, method='PUT')
 
 
 def validate_for_import(root):
@@ -168,6 +168,10 @@ def main():
     def store(name, data, environment):
         gh('secret', 'set', name, *credential_scope(args.repository, args.signing_profile, environment), data=data)
 
+    def store_file(name, data, environment):
+        target = None if args.signing_profile == 'repository' else environment
+        store_secret_bytes(args.repository, target, name, data)
+
     if args.service_directory and labels is None:
         labels = validate_for_import(ROOT)
     if args.release_passphrase_file:
@@ -192,17 +196,16 @@ def main():
             require(len(data)<=48*1024 and b'\0' not in data, 'Invalid Actions credential length or encoding.')
             data.decode('utf-8')
             imports.append((variable,data))
-        for variable,data in imports:
-            store_service_bytes(args.repository, 'lanrith-signing' if args.signing_profile != 'repository' else None,
-                                variable,data)
+        for variable, data in imports:
+            store_file(variable, data, 'lanrith-signing')
     for name, path in (('LANRITH_SERIAL_PASSPHRASE_HASH',args.serial_hash_file),
                        ('LANRITH_RECOVERY_PASSPHRASE_HASH',args.recovery_hash_file)):
         if path:
             store(name,private_material(path).strip(),'lanrith-signing')
     if args.pcr_key:
-        cert=ROOT/'trust/pcr.crt'
-        store('LANRITH_PCR_KEY',key_matches(args.pcr_key,cert),'lanrith-signing')
-        store('LANRITH_PCR_CERTIFICATE',cert.read_bytes(),'lanrith-signing')
+        cert = ROOT / 'trust/pcr.crt'
+        store_file('LANRITH_PCR_KEY', key_matches(args.pcr_key, cert), 'lanrith-signing')
+        store_file('LANRITH_PCR_CERTIFICATE', cert.read_bytes(), 'lanrith-signing')
     if args.service_credentials_file:
         bundle = private_material(args.service_credentials_file)
         require(len(bundle) <= 48 * 1024 and isinstance(json.loads(bundle), dict),
@@ -217,11 +220,13 @@ def main():
                         for name in ('boot.crt', 'evidence.crt')]
         require(certificates[0] != certificates[1],
                 'Boot and evidence authorities must be separate.')
-        for environment, values in (
-            ('lanrith-signing', {'LANRITH_BOOT_KEY': boot_key, 'LANRITH_BOOT_CERTIFICATE': (ROOT/'trust/boot.crt').read_bytes()}),
-            ('lanrith-evidence', {'LANRITH_EVIDENCE_KEY': evidence_key, 'LANRITH_EVIDENCE_CERTIFICATE': (ROOT/'trust/evidence.crt').read_bytes()})):
-            for name, data in values.items():
-                gh('secret', 'set', name, *credential_scope(args.repository, args.signing_profile, environment), data=data)
+        for authority, key, environment in (
+            ('boot', boot_key, 'lanrith-signing'),
+            ('evidence', evidence_key, 'lanrith-evidence'),
+        ):
+            prefix = 'LANRITH_' + authority.upper()
+            store_file(prefix + '_KEY', key, environment)
+            store_file(prefix + '_CERTIFICATE', (ROOT / 'trust' / (authority + '.crt')).read_bytes(), environment)
     if args.import_update_credentials:
         app = args.update_app_id is not None or args.update_app_key is not None
         require(app != (args.update_token is not None), 'Choose exactly one GitHub App or repository-scoped update token.')

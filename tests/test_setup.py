@@ -59,35 +59,68 @@ class SetupInputTests(unittest.TestCase):
         gh.assert_not_called()
         read_keys.assert_not_called()
 
-    def test_repository_profile_imports_actual_matching_keys_only_into_repository_secrets(self):
+    @unittest.skipUnless(importlib.util.find_spec('nacl'), 'PyNaCl is used for signing file imports')
+    def test_authority_files_keep_reviewed_bytes_in_the_selected_signing_scope(self):
+        from nacl.public import PrivateKey, SealedBox
+
+        github_key = PrivateKey.generate()
         with tempfile.TemporaryDirectory(prefix='lanrith-profile-test.', dir='/dev/shm') as temporary:
             root = Path(temporary)
             (root/'trust').mkdir()
-            for name in ('boot', 'evidence'):
+            files = {}
+            for name in ('boot', 'pcr', 'evidence'):
                 subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
                     '-subj', '/CN=Lanrith Disposable Profile Test', '-keyout', str(root/(name+'.key')),
                     '-out', str(root/'trust'/(name+'.crt'))], check=True, capture_output=True)
                 (root/(name+'.key')).chmod(0o600)
-            def api(repository, suffix, value=None):
-                if suffix == '':
-                    return {'private': True, 'default_branch': 'main', 'permissions': {'admin': True}}
-                if suffix == '/actions/secrets':
-                    return {'secrets': []}
-                return {'variables': [{'name': 'LANRITH_SIGNING_PROFILE', 'value': 'repository'}]}
-            arguments = ['setup.py', 'example/router', '--signing-profile', 'repository', '--import-keys',
-                         '--boot-key', str(root/'boot.key'), '--evidence-key', str(root/'evidence.key')]
-            with patch.object(setup, 'ROOT', root), patch.object(setup, 'api', side_effect=api), \
-                    patch.object(setup, 'gh') as gh, patch('sys.argv', arguments):
-                setup.main()
-            self.assertEqual(len(gh.call_args_list), 4)
-            imported = {}
-            for call in gh.call_args_list:
-                self.assertNotIn('--env', call.args)
-                self.assertEqual(call.args[:2], ('secret', 'set'))
-                self.assertEqual(call.args[3:], ('--repo', 'example/router'))
-                imported[call.args[2]] = call.kwargs['data']
-            self.assertEqual(imported['LANRITH_BOOT_KEY'], (root/'boot.key').read_bytes())
-            self.assertEqual(imported['LANRITH_EVIDENCE_KEY'], (root/'evidence.key').read_bytes())
+                pem = (root/'trust'/(name+'.crt')).read_bytes()
+                self.assertTrue(pem.endswith(b'\n'))
+                files['LANRITH_'+name.upper()+'_CERTIFICATE'] = pem
+                files['LANRITH_'+name.upper()+'_KEY'] = (root/(name+'.key')).read_bytes()
+
+            for profile in ('solo', 'repository'):
+                with self.subTest(profile=profile):
+                    imported = {}
+
+                    def api(repository, suffix, value=None, method=None):
+                        self.assertEqual(repository, 'example/router')
+                        if suffix == '':
+                            return {'default_branch': 'main'}
+                        if suffix == '/actions/variables?per_page=100':
+                            return {'variables': [{'name': 'LANRITH_SIGNING_PROFILE', 'value': profile}]}
+                        if suffix == '/actions/secrets':
+                            return {'secrets': []}
+                        if suffix == '/rules/branches/main?per_page=100':
+                            return [
+                                {'type': 'pull_request', 'parameters': {'required_approving_review_count': 0,
+                                     'dismiss_stale_reviews_on_push': True}},
+                                {'type': 'required_status_checks', 'parameters': {
+                                     'required_status_checks': [{'context': 'Configuration checks'}]}},
+                            ]
+                        if suffix.endswith('/deployment-branch-policies'):
+                            return {'total_count': 1, 'branch_policies': [{'type': 'branch', 'name': 'main'}]}
+                        if suffix in ['/environments/lanrith-'+s for s in ('signing', 'evidence', 'updates')]:
+                            return {'deployment_branch_policy': {'custom_branch_policies': True}}
+                        if suffix.endswith('/secrets/public-key'):
+                            return {'key': base64.b64encode(bytes(github_key.public_key)), 'key_id': 'test-key'}
+                        self.assertEqual((method, value['key_id']), ('PUT', 'test-key'))
+                        imported[suffix] = SealedBox(github_key).decrypt(base64.b64decode(value['encrypted_value']))
+
+                    arguments = ['setup.py', 'example/router', '--signing-profile', profile,
+                                 '--import-keys', '--boot-key', str(root/'boot.key'),
+                                 '--evidence-key', str(root/'evidence.key'), '--pcr-key', str(root/'pcr.key')]
+                    with patch.object(setup, 'ROOT', root), patch.object(setup, 'api', side_effect=api), \
+                            patch.object(setup, 'gh') as gh, patch('sys.argv', arguments):
+                        setup.main()
+
+                    expected = {}
+                    for name, data in files.items():
+                        scope = '/actions'
+                        if profile == 'solo':
+                            scope = '/environments/lanrith-' + ('evidence' if 'EVIDENCE' in name else 'signing')
+                        expected[scope+'/secrets/'+name] = data
+                    self.assertEqual(imported, expected)
+                    gh.assert_not_called()
 
     @unittest.skipUnless(importlib.util.find_spec('nacl'), 'PyNaCl is used for service file imports')
     def test_service_file_upload_seals_the_exact_bytes_in_the_selected_environment(self):
@@ -105,7 +138,7 @@ class SetupInputTests(unittest.TestCase):
             self.assertEqual(value['key_id'], 'key')
             self.assertEqual(SealedBox(key).decrypt(base64.b64decode(value['encrypted_value'])),raw)
         with patch.object(setup,'api',side_effect=api) as calls:
-            setup.store_service_bytes('example/router','lanrith-signing',name,raw)
+            setup.store_secret_bytes('example/router','lanrith-signing',name,raw)
         self.assertEqual(calls.call_count,2)
 
     def test_private_material_rejects_shared_readable_linked_and_oversized_files(self):
