@@ -76,6 +76,12 @@ If your switches use RADIUS MAC admission, set the default network for an unregi
 
 PR checks compile the config using the reviewed platform. If the PR changes the lock, the base branch’s updater verifies the candidate release before the candidate compiler runs. The pinned reusable workflow admits the merged request. The owner workflow runs the matching platform assembly jobs so its named environment secrets resolve in the owning repository. Assembly runs offline. A separate runner verifies both products and signs release evidence. [GitHub Actions secret scopes](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)
 
+## First boot with factory Secure Boot keys
+
+The starter pins Debian's signed shim in `hardware.boot.removable_shim_sha256`. The target firmware needs to allow the corresponding Microsoft third-party UEFI CA. Keep Secure Boot enabled and select the USB's default UEFI entry. For a first install, follow the [one-time MokManager steps](https://github.com/Lanrith/lanrith/blob/main/docs/recovery.md#first-install-with-factory-keys). Verify the public `LANRITH.CER` on the USB against your independently trusted `trust/boot.crt` before enrollment. Leave the firmware keys and TPM intact.
+
+Imported configurations preserve their existing trust choice. Without the shim pin the firmware must already accept the owner certificate directly. When a platform changes shim, review the new binary and update its SHA-256 pin with the platform change. Changing the bootloader of an existing disk requires separate maintenance.
+
 ## Updates and downloads
 
 The daily base check refreshes `automation/lanrith-platform`. If the next release needs a config migration, commit the fix on that PR. A second release updates that branch and preserves your commits. The separate daily template check refreshes `automation/lanrith-template`, using `template.lock` and a three-way merge of managed tools, tests and workflows. When template edits overlap yours, the PR lists the affected files in `template.lock`. Resolve them on the branch and run `python3 scripts/update-template.py --accept-resolutions` to keep the reviewed contents and advance the lock. Both checks also support manual dispatch.
