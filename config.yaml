@@ -4,6 +4,10 @@ hostname: example-router
 hardware:
   machine_id: 0123456789abcdef0123456789abcdef # Run scripts/initialize.py once before the first build.
   architecture: x86-64
+  boot:
+    secure_boot: true
+    tpm: required
+    removable_shim_sha256: e103c5d02657879f141b086ed703584d28bb9e2721b423333be085ee1b4d397b
   interfaces:
     wan:
       match:

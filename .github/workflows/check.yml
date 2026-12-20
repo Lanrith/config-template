@@ -45,7 +45,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           OWNER_REPOSITORY: ${{ github.repository }}
-          BOOTSTRAP_COMPILER: 167d5e841f46a24110fdc60cc3bf39fe75918c22
+          BOOTSTRAP_COMPILER: 2f1399f9f50537c990a9be6335f171a35fe1d312
         run: |
           if test -f owner/platform.lock; then
             echo 'ready=true' >> "$GITHUB_OUTPUT"
